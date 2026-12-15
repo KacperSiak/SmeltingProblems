@@ -465,7 +465,7 @@ MonoBehaviour:
   _speed: 6
   _handPoint: {fileID: 1793318954472044739}
   _turnSpeed: 12
-  _interactRange: 2
+  _interactRange: 3
 --- !u!54 &460226417880562086
 Rigidbody:
   m_ObjectHideFlags: 0
