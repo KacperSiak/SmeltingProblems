@@ -1,0 +1,169 @@
+================================================================================
+SMELTING PROBLEMS - MAPA KODU I ŚCIĄGA Z SIECI (NGO)
+Stan na: 21.12.2026
+================================================================================
+
+
+--------------------------------------------------------------------------------
+CZĘŚĆ 1: BŁYSKAWICZNA ŚCIĄGA Z MULTIPLAYERA (NETCODE)
+--------------------------------------------------------------------------------
+
+1. Podstawowe pojęcia:
+   - NetworkObject (komponent w Unity)
+       Dowód osobisty / ID obiektu. Wymagany na każdym obiekcie, który ma
+       NetworkBehaviour (gracz, item, stacja). NIE dawaj go na dzieci-sloty!
+   - NetworkBehaviour (klasa bazowa skryptu)
+       Zwykły MonoBehaviour z wtyczką sieciową (IsOwner, IsServer, RPC,
+       NetworkVariable).
+   - NetworkObjectReference (typ zmiennej / parametru)
+       "Paczka z adresem" obiektu do wysłania kablem (bo zwykłego GameObject
+       nie wyślesz w RPC ani w NetworkVariable). Rozpakowujesz przez .TryGet(...).
+   - NetworkVariable<T>
+       Zmienna zapisywana przez Serwer, którą Netcode sam kopiuje do wszystkich.
+       Działa dla prostych typów (int, float, bool, NetworkObjectReference itp.),
+       NIE działa dla klas takich jak GameManager czy PlayerMovement.
+   - OnValueChanged
+       Reakcja odpalana w sekundzie zmiany NetworkVariable (podpinasz w
+       OnNetworkSpawn, odpinasz w OnNetworkDespawn). Omijasz ją, gdy wystarczy
+       odczytywać .Value na bieżąco (np. w CanInteract).
+
+2. Kto co robi:
+   - if (!IsOwner) return;   -> Tylko na graczu przy Input / kamerze / triggerach.
+   - [Rpc(SendTo.Server)]    -> Przeskok z klawiatury/myszy Klienta na Serwer
+                                (nazwa metody MUSI kończyć się na "Rpc").
+   - if (!IsServer) return;  -> Bezpiecznik przed każdą zmianą NetworkVariable
+                                albo logiki świata gry.
+
+
+--------------------------------------------------------------------------------
+CZĘŚĆ 2: OGÓLNY PODZIAŁ RÓL (KTO CO PAMIĘTA?)
+--------------------------------------------------------------------------------
+
+1. PlayerMovement  = Gracz (chodzenie, łapki, triggery, klawisze R i E)
+   - Pamięta, co trzyma w rękach (_heldItem / HeldItem) i gdzie ma łapki (_handPoint).
+2. GrabbableItem   = Przedmiot (klocek, który potrafi latać za punktem)
+   - NIE zarządza stacjami. Pamięta tylko za jakim punktem na ekranie ma latać
+     (_currentHolder + _slotIndex -> _targetPoint) i jaki ma etap (_stage).
+3. StationBase     = Stacja (wspólny magazyn slotów + baza pod konkretne stacje)
+   - Pamięta, co leży na każdym jej slocie (_slots) oraz gdzie fizycznie są
+     punkty tych slotów (_itemPoints).
+4. StationSlot     = Zwykła tabliczka przy triggerze slotu (MonoBehaviour)
+   - Pamięta tylko do jakiej stacji należy (parent) i jaki ma numer (slotIndex).
+5. Furnance        = Konkretny Piec (dziedziczy wszystko z StationBase)
+   - Definiuje tylko akcję pod E (OnInteractServer).
+
+Sterowanie:
+   - R = przedmioty (podnieś z ziemi, włóż do slotu; w planach: wyjmij, upuść).
+   - E = akcja stacji jako całości (efekt / wytop / przyszłe UI kowadła).
+
+
+--------------------------------------------------------------------------------
+CZĘŚĆ 3: ROZPISKA PLIK PO PLIKU
+--------------------------------------------------------------------------------
+
+[1] Assets/Scripts/Items/IInteractable.cs
+    Wspólny kontrakt dla obiektów klikalnych (GrabbableItem, StationBase).
+    - CanInteract(NetworkObject interactor) -> Czy gracz może teraz tego użyć?
+    - Interact(NetworkObject interactor)    -> Wykonaj interakcję (na Serwerze).
+
+
+[2] Assets/Scripts/Stations/StationSlot.cs (MonoBehaviour, bez NetworkObject)
+    Wisi na dzieciach stacji (slot1, slot2, slot3) razem z BoxCollider (Is Trigger).
+    Zmienne:
+    - parent (StationBase) -> stacja-rodzic (pobierana w Awake).
+    - slotIndex (int)      -> numer slotu (0, 1, 2 - ustawiasz w Inspektorze).
+    Funkcje:
+    - Awake()              -> automatycznie znajduje StationBase na rodzicu.
+    Gdzie sięgać:
+    - Do stacji tego slotu  -> slot.parent
+    - Po numer tego slotu  -> slot.slotIndex
+
+
+[3] Assets/Scripts/Stations/StationBase.cs (abstract NetworkBehaviour, IInteractable)
+    Zmienne:
+    - _acceptedStages (ItemStage[])                -> jakie etapy przyjmuje stacja.
+    - _itemPoints (Transform[])                    -> miejsca na scenie na itemy.
+    - _slots (NetworkList<NetworkObjectReference>) -> co aktualnie leży w slotach.
+    Funkcje:
+    - Awake()                           -> tworzy pustą listę _slots.
+    - OnNetworkSpawn()                  -> (Serwer) wypełnia _slots pustymi polami.
+    - FindFreeSlot()                    -> [nieużywane] szuka pierwszego wolnego slotu.
+    - GetItemPoint(int index)           -> zwraca Transform z _itemPoints[index].
+    - CanAcceptStage(ItemStage stage)   -> sprawdza, czy etap jest w _acceptedStages.
+    - CanInteract(NetworkObject)        -> bazowy warunek pod E (IsSpawned).
+    - Interact(NetworkObject)           -> pilnuje IsServer i odpala OnInteractServer.
+    - OnInteractServer(NetworkObject)   -> abstrakcyjna akcja pod E dla dzieci.
+    - PlaceItemInSlot(PlayerMovement, int slotIndex)
+        Sprawdza wolny slot, item w rękach i etap -> wpisuje item do _slots[slotIndex],
+        każe itemowi przejść na ten slot i czyści ręce gracza.
+    Gdzie sięgać:
+    - Co leży na slocie i     -> _slots[i]
+    - Włożyć item w slot      -> station.PlaceItemInSlot(player, slotIndex)
+    - Odpalić akcję stacji E  -> station.Interact(playerNetObj)
+
+
+[4] Assets/Scripts/Stations/Furnance.cs (dziedziczy z StationBase)
+    Funkcje:
+    - CanInteract(NetworkObject)      -> warunki użycia E (na razie base.CanInteract).
+    - OnInteractServer(NetworkObject) -> akcja pod E na piecu (na razie Debug.Log).
+
+
+[5] Assets/Scripts/Items/GrabbableItem.cs (NetworkBehaviour, IInteractable)
+    Zmienne:
+    - _stage / Stage (ItemStage)          -> etap przetworzenia (Raw / Smelted).
+    - _currentHolder (NetworkVariable)    -> kto mnie trzyma (gracz / stacja / nikt).
+    - _slotIndex (NetworkVariable<int>)   -> numer slotu u stacji (-1 = ręka gracza).
+    - _itemCollider (Collider)            -> kolider itemu (wyłączany przy noszeniu).
+    - _targetPoint (Transform)            -> punkt docelowy dla LateUpdate.
+    Funkcje:
+    - Awake()                             -> zapisuje _itemCollider.
+    - OnNetworkSpawn() / Despawn()        -> podpina/odpina OnValueChanged + start.
+    - CanInteract(NetworkObject)          -> true gdy leży wolny i gracz ma puste ręce.
+    - Interact(NetworkObject)             -> podniesienie z ziemi (ustawia gracza i
+                                             woła player.SetHeldItemServer(this)).
+    - PlaceInStationServer(station, idx)  -> przestawia item wizualnie na slot stacji.
+    - OnHolderChanged / OnSlotChanged     -> wołają RefreshTargetPoint().
+    - RefreshTargetPoint()                -> ustawia _targetPoint na HandPoint gracza
+                                             albo GetItemPoint(slot) stacji i przełącza
+                                             _itemCollider.
+    - LateUpdate()                        -> przykleja pozycję i rotację do _targetPoint.
+    Gdzie sięgać:
+    - Etap itemu                          -> item.Stage
+    - Podniesienie z ziemi                -> item.Interact(playerNetObj)
+    - Przestawienie na slot stacji        -> item.PlaceInStationServer(station, index)
+
+
+[6] Assets/Scripts/Player/PlayerMovement.cs (NetworkBehaviour)
+    Zmienne:
+    - _speed, _turnSpeed, _interactRange  -> ruch, obrót i zasięg Raycasta.
+    - _handPoint / HandPoint              -> punkt "hands" przed graczem.
+    - _heldItem / HeldItem                -> aktualnie trzymany GrabbableItem.
+    - _collidersList                      -> triggery, w których stoi gracz.
+    Funkcje:
+    - OnNetworkSpawn()                    -> log startowy gracza.
+    - Update()                            -> (IsOwner) ruch, obrót, klawisze R i E.
+    - OnTriggerEnter / OnTriggerExit      -> (IsOwner) aktualizuje _collidersList.
+    - TryInteractWithItem() [R]           -> z pełnymi rękami szuka FindClosestSlot()
+                                             i wkłada item; z pustymi puszcza Raycast.
+    - FindClosestSlot()                   -> zwraca najbliższy StationSlot z listy.
+    - TryInteractWithStation() [E]        -> zwraca najbliższą StationBase z listy i
+                                             woła Interact(NetworkObject).
+    - RequestInteractRpc(targetRef)       -> wysyła interakcję z ziemi na Serwer.
+    - SetHeldItemServer(GrabbableItem)    -> (Serwer) zapisuje lub czyści _heldItem.
+    Gdzie sięgać:
+    - Co trzyma gracz                     -> player.HeldItem
+    - Zmienić co trzyma gracz             -> player.SetHeldItemServer(item)
+    - Pozycja łapek                       -> player.HandPoint
+
+
+--------------------------------------------------------------------------------
+CZĘŚĆ 4: SZYBKA ŚCIĄGA "CHCĘ X -> GDZIE IŚĆ?"
+--------------------------------------------------------------------------------
+
+- Chcę sprawdzić, co gracz ma w rękach         -> player.HeldItem
+- Chcę sprawdzić, co leży w slocie stacji      -> _slots[index] w StationBase
+- Chcę zmienić działanie E na piecu            -> OnInteractServer w Furnance.cs
+- Chcę zmienić wkładanie do slotów stacji      -> PlaceItemInSlot w StationBase.cs
+- Chcę zmienić latanie itemu za ręką/slotem    -> RefreshTargetPoint + LateUpdate
+                                                  w GrabbableItem.cs
+================================================================================

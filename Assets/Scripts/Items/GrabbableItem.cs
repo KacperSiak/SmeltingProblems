@@ -54,6 +54,12 @@ public class GrabbableItem : NetworkBehaviour, IInteractable
         _currentHolder.Value = station.NetworkObject;
     }
 
+    public void DropServer()
+    {
+        _slotIndex.Value = -1;
+        _currentHolder.Value = (NetworkObject)null;
+    }
+
     private void OnHolderChanged(NetworkObjectReference oldVal, NetworkObjectReference newVal) => RefreshTargetPoint();
     private void OnSlotChanged(int oldVal, int newVal) => RefreshTargetPoint();
 

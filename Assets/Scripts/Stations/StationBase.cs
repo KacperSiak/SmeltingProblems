@@ -77,4 +77,18 @@ public abstract class StationBase : NetworkBehaviour, IInteractable
     }
 
     protected abstract void OnInteractServer(NetworkObject interactor);
+
+    public virtual void PlaceItemInSlot(PlayerMovement player, int slotIndex)
+    {
+        if (!IsServer) return;
+        if (_slots == null || slotIndex < 0 || slotIndex >= _slots.Count) return;
+        if (_slots[slotIndex].TryGet(out _)) return;
+        if (player == null || player.HeldItem == null) return;
+        if (!CanAcceptStage(player.HeldItem.Stage)) return;
+
+        GrabbableItem item = player.HeldItem;
+        _slots[slotIndex] = item.NetworkObject;
+        item.PlaceInStationServer(this, slotIndex);
+        player.SetHeldItemServer(null);
+    }
 }

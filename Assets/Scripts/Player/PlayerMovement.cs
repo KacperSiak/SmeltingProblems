@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Unity.Netcode;
 using Unity.VisualScripting;
 using UnityEngine;
@@ -9,7 +10,9 @@ public class PlayerMovement : NetworkBehaviour
     [SerializeField] private float _turnSpeed = 12f;
     [SerializeField] private float _interactRange = 2f;
 
+
     private NetworkVariable<NetworkObjectReference> _heldItem = new NetworkVariable<NetworkObjectReference>();
+    private List<Collider> _collidersList = new List<Collider>();
 
     public Transform HandPoint => _handPoint;
     public GrabbableItem HeldItem
@@ -43,16 +46,50 @@ public class PlayerMovement : NetworkBehaviour
             transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, _turnSpeed * Time.deltaTime);
         }
 
+        if (Input.GetKeyDown(KeyCode.R))
+        {
+            TryInteractWithItem();
+        }
+
         if (Input.GetKeyDown(KeyCode.E))
         {
-            TryInteract();
+            TryInteractWithStation();
         }
+
 
     }
 
-    private void TryInteract()
+    private void OnTriggerEnter(Collider collider)
     {
-        if (Physics.Raycast(transform.position, transform.forward, out RaycastHit hit, _interactRange))
+        if (!IsOwner) return;
+
+        if (!_collidersList.Contains(collider))
+        {
+            _collidersList.Add(collider);
+        }
+    }
+
+    private void OnTriggerExit(Collider collider)
+    {
+        if (!IsOwner) return;
+
+        _collidersList.Remove(collider);
+    }
+
+    private void TryInteractWithItem()
+    {
+        StationSlot slot = FindClosestSlot();
+
+        if (HeldItem != null)
+        {
+
+            if (slot != null)
+            {
+                slot.parent.PlaceItemInSlot(this, slot.slotIndex);
+                // slot.isTaken = true;
+            }
+        }
+        else if (Physics.Raycast(transform.position, transform.forward, out RaycastHit hit, _interactRange))
         {
             if (hit.collider.TryGetComponent<IInteractable>(out var interactable) &&
                 hit.collider.TryGetComponent<NetworkObject>(out var targetNetObj))
@@ -63,6 +100,52 @@ public class PlayerMovement : NetworkBehaviour
                 }
             }
         }
+
+    }
+
+    private StationSlot FindClosestSlot()
+    {
+        if (_collidersList == null || _collidersList.Count == 0) return null;
+
+        StationSlot closestSlot = null;
+        float bestDist = float.MaxValue;
+
+        foreach (var trigger in _collidersList)
+        {
+            if (trigger.TryGetComponent<StationSlot>(out var slot))
+            {
+                float dist = Vector3.Distance(transform.position, trigger.transform.position);
+                if (dist < bestDist)
+                {
+                    closestSlot = slot;
+                    bestDist = dist;
+                }
+            }
+        }
+
+        return closestSlot;
+
+    }
+
+    private void TryInteractWithStation()
+    {
+        StationBase closestStation = null;
+        float bestDist = float.MaxValue;
+
+        foreach (var trigger in _collidersList)
+        {
+            if (trigger.TryGetComponent<StationBase>(out var station))
+            {
+                float dist = Vector3.Distance(transform.position, trigger.transform.position);
+                if (dist < bestDist)
+                {
+                    closestStation = station;
+                    bestDist = dist;
+                }
+            }
+        }
+
+        if (closestStation != null && closestStation.CanInteract(NetworkObject)) closestStation.Interact(NetworkObject);
     }
 
     [Rpc(SendTo.Server)]
