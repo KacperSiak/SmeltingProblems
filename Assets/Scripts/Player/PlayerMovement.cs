@@ -1,6 +1,5 @@
 using System.Collections.Generic;
 using Unity.Netcode;
-using Unity.VisualScripting;
 using UnityEngine;
 
 public class PlayerMovement : NetworkBehaviour
@@ -9,6 +8,8 @@ public class PlayerMovement : NetworkBehaviour
     [SerializeField] private Transform _handPoint;
     [SerializeField] private float _turnSpeed = 12f;
     [SerializeField] private float _interactRange = 2f;
+    [SerializeField] private float _interactRadius = 0.45f;
+    [SerializeField] private Transform _interactOrigin;
 
 
     private NetworkVariable<NetworkObjectReference> _heldItem = new NetworkVariable<NetworkObjectReference>();
@@ -83,13 +84,20 @@ public class PlayerMovement : NetworkBehaviour
         if (HeldItem != null)
         {
 
-            if (slot != null)
+            if (slot != null && slot.parent != null)
             {
-                slot.parent.PlaceItemInSlot(this, slot.slotIndex);
-                // slot.isTaken = true;
+                RequestPlaceInSlotRpc(slot.parent.NetworkObject, slot.slotIndex);
+            }
+            else if (slot == null)
+            {
+                RequestDropItemRpc();
             }
         }
-        else if (Physics.Raycast(transform.position, transform.forward, out RaycastHit hit, _interactRange))
+        else if (slot != null && slot.parent != null && slot.parent.CheckIfSlotIsTaken(slot.slotIndex))
+        {
+            RequestTakeFromSlotRpc(slot.parent.NetworkObject, slot.slotIndex);
+        }
+        else if (TrySphereCastInteract(out RaycastHit hit))
         {
             if (hit.collider.TryGetComponent<IInteractable>(out var interactable) &&
                 hit.collider.TryGetComponent<NetworkObject>(out var targetNetObj))
@@ -101,6 +109,16 @@ public class PlayerMovement : NetworkBehaviour
             }
         }
 
+
+    }
+
+    private bool TrySphereCastInteract(out RaycastHit hit)
+    {
+        Vector3 origin = _interactOrigin != null
+            ? _interactOrigin.position
+            : transform.position + Vector3.down * 0.45f;
+
+        return Physics.SphereCast(origin, _interactRadius, transform.forward, out hit, _interactRange);
     }
 
     private StationSlot FindClosestSlot()
@@ -112,6 +130,7 @@ public class PlayerMovement : NetworkBehaviour
 
         foreach (var trigger in _collidersList)
         {
+            if (trigger == null) continue;
             if (trigger.TryGetComponent<StationSlot>(out var slot))
             {
                 float dist = Vector3.Distance(transform.position, trigger.transform.position);
@@ -124,7 +143,6 @@ public class PlayerMovement : NetworkBehaviour
         }
 
         return closestSlot;
-
     }
 
     private void TryInteractWithStation()
@@ -134,6 +152,7 @@ public class PlayerMovement : NetworkBehaviour
 
         foreach (var trigger in _collidersList)
         {
+            if (trigger == null) continue;
             if (trigger.TryGetComponent<StationBase>(out var station))
             {
                 float dist = Vector3.Distance(transform.position, trigger.transform.position);
@@ -145,7 +164,7 @@ public class PlayerMovement : NetworkBehaviour
             }
         }
 
-        if (closestStation != null && closestStation.CanInteract(NetworkObject)) closestStation.Interact(NetworkObject);
+        if (closestStation != null && closestStation.CanInteract(NetworkObject)) RequestInteractRpc(closestStation.NetworkObject);
     }
 
     [Rpc(SendTo.Server)]
@@ -158,6 +177,28 @@ public class PlayerMovement : NetworkBehaviour
                 interactable.Interact(NetworkObject);
             }
         }
+    }
+
+    [Rpc(SendTo.Server)]
+    private void RequestDropItemRpc()
+    {
+        if (HeldItem == null) return;
+        HeldItem.DropServer();
+        SetHeldItemServer(null);
+    }
+
+    [Rpc(SendTo.Server)]
+    private void RequestPlaceInSlotRpc(NetworkObjectReference stationRef, int slotIndex)
+    {
+        if (stationRef.TryGet(out NetworkObject obj) && obj.TryGetComponent<StationBase>(out var station))
+            station.PlaceItemInSlot(this, slotIndex);
+    }
+
+    [Rpc(SendTo.Server)]
+    private void RequestTakeFromSlotRpc(NetworkObjectReference stationRef, int slotIndex)
+    {
+        if (stationRef.TryGet(out NetworkObject obj) && obj.TryGetComponent<StationBase>(out var station))
+            station.TakeItemFromSlot(this, slotIndex);
     }
 
     public void SetHeldItemServer(GrabbableItem item)

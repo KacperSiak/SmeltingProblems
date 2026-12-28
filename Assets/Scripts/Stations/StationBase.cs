@@ -7,7 +7,6 @@ public enum ItemStage
     Smelted
 }
 
-
 public abstract class StationBase : NetworkBehaviour, IInteractable
 {
     [Header("Stations shared settings")]
@@ -25,7 +24,7 @@ public abstract class StationBase : NetworkBehaviour, IInteractable
     {
         base.OnNetworkSpawn();
 
-        if (!IsServer) return;
+        if (!IsServer || _itemPoints == null) return;
 
         for (int i = 0; i < _itemPoints.Length; i++)
         {
@@ -33,36 +32,7 @@ public abstract class StationBase : NetworkBehaviour, IInteractable
         }
     }
 
-    protected int FindFreeSlot()
-    {
-        if (_slots == null) return -1;
-
-        for (int i = 0; i < _slots.Count; i++)
-        {
-            if (!_slots[i].TryGet(out _)) return i;
-        }
-
-        return -1;
-    }
-
-    public Transform GetItemPoint(int index)
-    {
-        if (_itemPoints == null || index < 0 || index >= _itemPoints.Length) return null;
-
-        return _itemPoints[index];
-    }
-
-    protected bool CanAcceptStage(ItemStage stage)
-    {
-        if (_acceptedStages == null) return false;
-
-        foreach (ItemStage accepted in _acceptedStages)
-        {
-            if (accepted == stage) return true;
-        }
-
-        return false;
-    }
+    #region Public API (dla gracza i itemów)
 
     public virtual bool CanInteract(NetworkObject interactor)
     {
@@ -76,13 +46,10 @@ public abstract class StationBase : NetworkBehaviour, IInteractable
         OnInteractServer(interactor);
     }
 
-    protected abstract void OnInteractServer(NetworkObject interactor);
-
     public virtual void PlaceItemInSlot(PlayerMovement player, int slotIndex)
     {
         if (!IsServer) return;
-        if (_slots == null || slotIndex < 0 || slotIndex >= _slots.Count) return;
-        if (_slots[slotIndex].TryGet(out _)) return;
+        if (!IsValidSlotIndex(slotIndex) || CheckIfSlotIsTaken(slotIndex)) return;
         if (player == null || player.HeldItem == null) return;
         if (!CanAcceptStage(player.HeldItem.Stage)) return;
 
@@ -91,4 +58,55 @@ public abstract class StationBase : NetworkBehaviour, IInteractable
         item.PlaceInStationServer(this, slotIndex);
         player.SetHeldItemServer(null);
     }
+
+    public virtual void TakeItemFromSlot(PlayerMovement player, int slotIndex)
+    {
+        if (!IsServer) return;
+        if (!IsValidSlotIndex(slotIndex) || player == null || player.HeldItem != null) return;
+
+        if (_slots[slotIndex].TryGet(out NetworkObject obj) && obj.TryGetComponent<GrabbableItem>(out var item))
+        {
+            _slots[slotIndex] = (NetworkObject)null;
+            item.Interact(player.NetworkObject);
+        }
+    }
+
+    public bool CheckIfSlotIsTaken(int index)
+    {
+        if (!IsValidSlotIndex(index)) return false;
+
+        return _slots[index].TryGet(out _);
+    }
+
+    public Transform GetItemPoint(int index)
+    {
+        if (_itemPoints == null || index < 0 || index >= _itemPoints.Length) return null;
+
+        return _itemPoints[index];
+    }
+
+    #endregion
+
+    #region Protected Helpers (tylko dla stacji pochodnych)
+
+    protected abstract void OnInteractServer(NetworkObject interactor);
+
+    protected bool CanAcceptStage(ItemStage stage)
+    {
+        if (_acceptedStages == null) return false;
+
+        foreach (ItemStage accepted in _acceptedStages)
+        {
+            if (accepted == stage) return true;
+        }
+
+        return false;
+    }
+
+    protected bool IsValidSlotIndex(int index)
+    {
+        return _slots != null && index >= 0 && index < _slots.Count;
+    }
+
+    #endregion
 }

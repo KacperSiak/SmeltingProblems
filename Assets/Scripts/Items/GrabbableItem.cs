@@ -1,4 +1,5 @@
 using Unity.Netcode;
+using Unity.Netcode.Components;
 using UnityEngine;
 
 public class GrabbableItem : NetworkBehaviour, IInteractable
@@ -11,10 +12,14 @@ public class GrabbableItem : NetworkBehaviour, IInteractable
 
     private Collider _itemCollider;
     private Transform _targetPoint;
+    private Rigidbody _rb;
+    private NetworkTransform _nt;
 
     private void Awake()
     {
         _itemCollider = GetComponent<Collider>();
+        _rb = GetComponent<Rigidbody>();
+        _nt = GetComponent<NetworkTransform>();
     }
 
     public override void OnNetworkSpawn()
@@ -56,8 +61,13 @@ public class GrabbableItem : NetworkBehaviour, IInteractable
 
     public void DropServer()
     {
+        if (!IsServer) return;
+
         _slotIndex.Value = -1;
         _currentHolder.Value = (NetworkObject)null;
+
+        if (_nt != null && IsSpawned)
+            _nt.Teleport(transform.position, transform.rotation, transform.localScale);
     }
 
     private void OnHolderChanged(NetworkObjectReference oldVal, NetworkObjectReference newVal) => RefreshTargetPoint();
@@ -79,8 +89,22 @@ public class GrabbableItem : NetworkBehaviour, IInteractable
             _targetPoint = null;
         }
 
+        bool isHeld = _targetPoint != null;
+
         if (_itemCollider != null)
-            _itemCollider.enabled = (_targetPoint == null);
+            _itemCollider.enabled = !isHeld;
+
+        if (_rb != null)
+        {
+
+            if (isHeld && !_rb.isKinematic)
+            {
+                _rb.linearVelocity = Vector3.zero;
+                _rb.angularVelocity = Vector3.zero;
+            }
+
+            _rb.isKinematic = isHeld || !IsServer;
+        }
     }
 
     private void LateUpdate()
