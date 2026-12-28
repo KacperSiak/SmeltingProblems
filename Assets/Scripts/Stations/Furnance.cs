@@ -14,6 +14,8 @@ public class Furnance : StationBase
 
     private float _time = 0f;
 
+    public float CurrentHeat => _heat.Value;
+
     public override void OnNetworkSpawn()
     {
         base.OnNetworkSpawn();

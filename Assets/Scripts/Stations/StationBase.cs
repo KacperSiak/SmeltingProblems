@@ -46,7 +46,7 @@ public abstract class StationBase : NetworkBehaviour, IInteractable
         OnInteractServer(interactor);
     }
 
-    public virtual void PlaceItemInSlot(PlayerMovement player, int slotIndex)
+    public virtual void PlaceItemInSlot(PlayerInteractions player, int slotIndex)
     {
         if (!IsServer) return;
         if (!IsValidSlotIndex(slotIndex) || CheckIfSlotIsTaken(slotIndex)) return;
@@ -59,7 +59,7 @@ public abstract class StationBase : NetworkBehaviour, IInteractable
         player.SetHeldItemServer(null);
     }
 
-    public virtual void TakeItemFromSlot(PlayerMovement player, int slotIndex)
+    public virtual void TakeItemFromSlot(PlayerInteractions player, int slotIndex)
     {
         if (!IsServer) return;
         if (!IsValidSlotIndex(slotIndex) || player == null || player.HeldItem != null) return;

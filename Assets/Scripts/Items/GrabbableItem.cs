@@ -7,7 +7,7 @@ public class GrabbableItem : NetworkBehaviour, IInteractable
     [SerializeField] private ItemStage _stage = ItemStage.Raw;
     public ItemStage Stage => _stage;
 
-    private NetworkVariable<NetworkObjectReference> _currentHolder = new NetworkVariable<NetworkObjectReference>();
+    protected NetworkVariable<NetworkObjectReference> _currentHolder = new NetworkVariable<NetworkObjectReference>();
     private NetworkVariable<int> _slotIndex = new NetworkVariable<int>(-1);
 
     private Collider _itemCollider;
@@ -38,13 +38,13 @@ public class GrabbableItem : NetworkBehaviour, IInteractable
     public bool CanInteract(NetworkObject interactor)
     {
         if (!IsSpawned || _targetPoint != null) return false;
-        return interactor.TryGetComponent<PlayerMovement>(out var player) && player.HeldItem == null;
+        return interactor.TryGetComponent<PlayerInteractions>(out var player) && player.HeldItem == null;
     }
 
     public void Interact(NetworkObject interactor)
     {
         if (!IsServer) return;
-        if (!interactor.TryGetComponent<PlayerMovement>(out var player) || player.HeldItem != null) return;
+        if (!interactor.TryGetComponent<PlayerInteractions>(out var player) || player.HeldItem != null) return;
 
         _slotIndex.Value = -1;
         _currentHolder.Value = interactor;
@@ -77,7 +77,7 @@ public class GrabbableItem : NetworkBehaviour, IInteractable
     {
         if (_currentHolder.Value.TryGet(out NetworkObject holder))
         {
-            if (holder.TryGetComponent<PlayerMovement>(out var player))
+            if (holder.TryGetComponent<PlayerInteractions>(out var player))
                 _targetPoint = player.HandPoint;
             else if (holder.TryGetComponent<StationBase>(out var station))
                 _targetPoint = station.GetItemPoint(_slotIndex.Value);

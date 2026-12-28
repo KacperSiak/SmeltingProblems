@@ -1,6 +1,6 @@
 ================================================================================
 SMELTING PROBLEMS - MAPA KODU I ŚCIĄGA Z SIECI (NGO)
-Stan na: 21.12.2026
+Stan na: 28.12.2026 (WIP: grzanie itemów / HeatableItem)
 ================================================================================
 
 
@@ -22,6 +22,9 @@ CZĘŚĆ 1: BŁYSKAWICZNA ŚCIĄGA Z MULTIPLAYERA (NETCODE)
        Zmienna zapisywana przez Serwer, którą Netcode sam kopiuje do wszystkich.
        Działa dla prostych typów (int, float, bool, NetworkObjectReference itp.),
        NIE działa dla klas takich jak GameManager czy PlayerMovement.
+   - NetworkList<T>
+       To samo co NetworkVariable, ale dla listy elementów (np. _slots w stacji).
+       Tworzysz ją w Awake(), a na starcie (OnNetworkSpawn) wypełnia ją Serwer.
    - OnValueChanged
        Reakcja odpalana w sekundzie zmiany NetworkVariable (podpinasz w
        OnNetworkSpawn, odpinasz w OnNetworkDespawn). Omijasz ją, gdy wystarczy
@@ -34,27 +37,56 @@ CZĘŚĆ 1: BŁYSKAWICZNA ŚCIĄGA Z MULTIPLAYERA (NETCODE)
    - if (!IsServer) return;  -> Bezpiecznik przed każdą zmianą NetworkVariable
                                 albo logiki świata gry.
 
+3. RpcParams i wysyłanie do JEDNEGO wybranego gracza (na przyszłość, np. UI kowadła):
+   Normalnie w [Rpc(SendTo.Server)] albo [Rpc(SendTo.ClientsAndHost)] odbiorca
+   jest wpisany na stałe. Gdy w momencie pisania kodu nie wiesz, KTÓRY gracz ma
+   dostać wiadomość (np. "otwórz UI tylko temu, kto kliknął E"):
+   - Oznaczasz metodę atrybutem: [Rpc(SendTo.SpecifiedInParams)]
+   - Jako ostatni parametr dodajesz: RpcParams rpcParams = default
+     (To tylko "koperta na adres" dla wrappera sieciowego - w środku metody nie
+     musisz jej w ogóle używać).
+   - Wywołujesz z Serwera podając ID konkretnego gracza:
+     MojaMetodaRpc(RpcTarget.Single(interactor.OwnerClientId, RpcTargetUse.Temp));
+     (Temp = użyj adresu jednorazowo i zapomnij).
+
+4. Fizyka (Rigidbody + NetworkTransform) w sieci:
+   - Fizykę i grawitację liczy TYLKO Serwer. U Klientów Rigidbody ma mieć
+     zawsze isKinematic = true, a pozycję lotu/spadania przesyła NetworkTransform.
+   - Gdy item jest trzymany (w rękach albo w slocie stacji), isKinematic = true
+     ma być u WSZYSTKICH, a pozycję nadpisuje lokalnie LateUpdate().
+   - Przy upuszczeniu itemu na Serwerze wołamy NetworkTransform.Teleport(...),
+     żeby Klient nie przeciągał itemu ze starego miejsca, tylko zaczął od razu
+     pokazywać spadanie z punktu puszczenia.
+
 
 --------------------------------------------------------------------------------
 CZĘŚĆ 2: OGÓLNY PODZIAŁ RÓL (KTO CO PAMIĘTA?)
 --------------------------------------------------------------------------------
 
-1. PlayerMovement  = Gracz (chodzenie, łapki, triggery, klawisze R i E)
+1. PlayerMovement     = Ruch gracza (WASD i obrót postaci)
+2. PlayerInteractions = Ręce i interakcje gracza (triggery, SphereCast, klawisze R i E, RPC)
    - Pamięta, co trzyma w rękach (_heldItem / HeldItem) i gdzie ma łapki (_handPoint).
-2. GrabbableItem   = Przedmiot (klocek, który potrafi latać za punktem)
+3. GrabbableItem      = Przedmiot (klocek, który potrafi latać za punktem i spadać)
    - NIE zarządza stacjami. Pamięta tylko za jakim punktem na ekranie ma latać
      (_currentHolder + _slotIndex -> _targetPoint) i jaki ma etap (_stage).
-3. StationBase     = Stacja (wspólny magazyn slotów + baza pod konkretne stacje)
+4. HeatableItem       = Rozgrzewany przedmiot (dziedziczy z GrabbableItem)
+   - Dokłada własne ciepło (_itemHeat), stygnie poza ciepłym piecem i zmienia
+     kolor materiału między _coldColor a _hotColor (Color.Lerp).
+5. StationBase        = Stacja (wspólny magazyn slotów + baza pod konkretne stacje)
    - Pamięta, co leży na każdym jej slocie (_slots) oraz gdzie fizycznie są
      punkty tych slotów (_itemPoints).
-4. StationSlot     = Zwykła tabliczka przy triggerze slotu (MonoBehaviour)
+6. StationSlot        = Zwykła tabliczka przy triggerze slotu (MonoBehaviour)
    - Pamięta tylko do jakiej stacji należy (parent) i jaki ma numer (slotIndex).
-5. Furnance        = Konkretny Piec (dziedziczy wszystko z StationBase)
-   - Definiuje tylko akcję pod E (OnInteractServer).
+7. Furnance           = Konkretny Piec (dziedziczy z StationBase)
+   - Trzyma wspólne ciepło pieca (_heat), studzi je w czasie i pokazuje pasek UI.
+8. FurnanceBellows    = Miech przy piecu (dziedziczy z StationBase, _itemPoints = 0)
+   - Prowadzi wspólną minigierkę paska (World Space UI) pod E i przekazuje ciepło
+     do podpiętego _furnance.
 
 Sterowanie:
-   - R = przedmioty (podnieś z ziemi, włóż do slotu; w planach: wyjmij, upuść).
-   - E = akcja stacji jako całości (efekt / wytop / przyszłe UI kowadła).
+   - R = przedmioty (podnieś z ziemi SphereCastem, włóż do slotu, wyjmij ze slotu,
+         upuść na ziemię z fizyką).
+   - E = akcja stacji jako całości (np. odpalenie i zatrzymanie paska w miechu).
 
 
 --------------------------------------------------------------------------------
@@ -87,73 +119,146 @@ CZĘŚĆ 3: ROZPISKA PLIK PO PLIKU
     Funkcje:
     - Awake()                           -> tworzy pustą listę _slots.
     - OnNetworkSpawn()                  -> (Serwer) wypełnia _slots pustymi polami.
-    - FindFreeSlot()                    -> [nieużywane] szuka pierwszego wolnego slotu.
-    - GetItemPoint(int index)           -> zwraca Transform z _itemPoints[index].
-    - CanAcceptStage(ItemStage stage)   -> sprawdza, czy etap jest w _acceptedStages.
     - CanInteract(NetworkObject)        -> bazowy warunek pod E (IsSpawned).
     - Interact(NetworkObject)           -> pilnuje IsServer i odpala OnInteractServer.
-    - OnInteractServer(NetworkObject)   -> abstrakcyjna akcja pod E dla dzieci.
-    - PlaceItemInSlot(PlayerMovement, int slotIndex)
-        Sprawdza wolny slot, item w rękach i etap -> wpisuje item do _slots[slotIndex],
-        każe itemowi przejść na ten slot i czyści ręce gracza.
+    - PlaceItemInSlot(PlayerInteractions, int slotIndex)
+        (Serwer) Sprawdza wolny slot, item w rękach i etap -> wpisuje item do
+        _slots[slotIndex], każe itemowi przejść na ten slot i czyści ręce gracza.
+    - TakeItemFromSlot(PlayerInteractions, int slotIndex)
+        (Serwer) Sprawdza zajęty slot i puste ręce gracza -> czyści _slots[slotIndex]
+        i oddaje item graczowi przez item.Interact(...).
+    - CheckIfSlotIsTaken(int index)     -> zwraca true, jeśli pod indexem coś leży.
+    - GetItemPoint(int index)           -> zwraca Transform z _itemPoints[index].
+    - OnInteractServer(NetworkObject)   -> [protected abstract] akcja pod E dla dzieci.
+    - CanAcceptStage(ItemStage stage)   -> [protected] czy etap jest w _acceptedStages.
+    - IsValidSlotIndex(int index)       -> [protected] bezpiecznik zakresu listy _slots.
     Gdzie sięgać:
     - Co leży na slocie i     -> _slots[i]
     - Włożyć item w slot      -> station.PlaceItemInSlot(player, slotIndex)
+    - Wyjąć item ze slotu     -> station.TakeItemFromSlot(player, slotIndex)
     - Odpalić akcję stacji E  -> station.Interact(playerNetObj)
 
 
 [4] Assets/Scripts/Stations/Furnance.cs (dziedziczy z StationBase)
+    Zmienne:
+    - _heat (NetworkVariable<float>)  -> aktualne ciepło pieca (zsynchronizowane).
+    - CurrentHeat (float)             -> publiczny odczyt _heat.Value (np. dla itemów).
+    - _maxHeat, _coolDownAmount, _coolDownFrequency -> max ciepło i tempo stygnięcia.
+    - _heatBar (Image)                -> pasek UI ciepła (World Space).
+    - _time (float)                   -> lokalny licznik Serwera do stygnięcia.
     Funkcje:
-    - CanInteract(NetworkObject)      -> warunki użycia E (na razie base.CanInteract).
-    - OnInteractServer(NetworkObject) -> akcja pod E na piecu (na razie Debug.Log).
+    - OnNetworkSpawn() / Despawn()    -> podpina/odpina ChangeFurnanceVisuals pod _heat.
+    - Update()                        -> (Serwer) co _coolDownFrequency odejmuje ciepło.
+    - ChangeFurnanceVisuals(...)      -> aktualizuje _heatBar.fillAmount u wszystkich.
+    - AddHeat(float value)            -> (Serwer) dodaje ciepło w zakresie 0.._maxHeat.
+    - CanInteract / OnInteractServer  -> interakcja pod E (obecnie pusta, grzeje miech).
+    Gdzie sięgać:
+    - Dodać ciepło do pieca           -> furnance.AddHeat(wartość)
 
 
-[5] Assets/Scripts/Items/GrabbableItem.cs (NetworkBehaviour, IInteractable)
+[5] Assets/Scripts/Stations/FurnanceBellows.cs (dziedziczy z StationBase, _itemPoints = 0)
+    Zmienne:
+    - _furnance (Furnance)            -> podpięty piec, do którego trafia ciepło.
+    - _maxHeatPerPump, _speed, _minHitAccuracy, _delay -> parametry minigierki.
+    - _miniGameSlider (Slider)        -> pasek minigierki (World Space, widzą wszyscy).
+    - _miniGameOn (NetworkVariable<bool>) -> czy minigierka jest aktywna.
+    - _value (NetworkVariable<float>) -> aktualna pozycja kreski 0..1.
+    - _delayTime (float)              -> licznik opóźnienia na starcie (Serwer).
+    Funkcje:
+    - OnNetworkSpawn() / Despawn()    -> podpina/odpina UI pod _miniGameOn i _value.
+    - Update()                        -> (Serwer) po _delay przesuwa _value z 0 do 1;
+                                         na końcu (>= 1) zamyka minigierkę bez ciepła.
+    - CanInteract(NetworkObject)      -> zawsze jak base (każdy może kliknąć E).
+    - OnInteractServer(NetworkObject) -> jeśli wyłączona: startuje; jeśli trwa (po
+                                         delayu): liczy accuracy i dodaje ciepło; przy
+                                         trafieniu wraca na 0, przy pudle zamyka.
+    - OnMiniGameStateChanged / OnSliderValueChanged -> aktualizują Slider u wszystkich.
+    - AddHeat(float heat)             -> przekazuje ciepło do _furnance.AddHeat(heat).
+
+
+[6] Assets/Scripts/Items/GrabbableItem.cs (NetworkBehaviour, IInteractable)
     Zmienne:
     - _stage / Stage (ItemStage)          -> etap przetworzenia (Raw / Smelted).
     - _currentHolder (NetworkVariable)    -> kto mnie trzyma (gracz / stacja / nikt).
     - _slotIndex (NetworkVariable<int>)   -> numer slotu u stacji (-1 = ręka gracza).
-    - _itemCollider (Collider)            -> kolider itemu (wyłączany przy noszeniu).
+    - _itemCollider, _rb, _nt             -> kolider, Rigidbody i NetworkTransform.
     - _targetPoint (Transform)            -> punkt docelowy dla LateUpdate.
     Funkcje:
-    - Awake()                             -> zapisuje _itemCollider.
+    - Awake()                             -> pobiera _itemCollider, _rb, _nt.
     - OnNetworkSpawn() / Despawn()        -> podpina/odpina OnValueChanged + start.
     - CanInteract(NetworkObject)          -> true gdy leży wolny i gracz ma puste ręce.
-    - Interact(NetworkObject)             -> podniesienie z ziemi (ustawia gracza i
-                                             woła player.SetHeldItemServer(this)).
-    - PlaceInStationServer(station, idx)  -> przestawia item wizualnie na slot stacji.
+    - Interact(NetworkObject)             -> (Serwer) podniesienie: ustawia gracza
+                                             i woła player.SetHeldItemServer(this).
+    - PlaceInStationServer(station, idx)  -> (Serwer) przestawia item na slot stacji.
+    - DropServer()                        -> (Serwer) puszcza item i robi _nt.Teleport.
     - OnHolderChanged / OnSlotChanged     -> wołają RefreshTargetPoint().
-    - RefreshTargetPoint()                -> ustawia _targetPoint na HandPoint gracza
-                                             albo GetItemPoint(slot) stacji i przełącza
-                                             _itemCollider.
+    - RefreshTargetPoint()                -> ustawia _targetPoint (HandPoint / slot /
+                                             null), przełącza kolider, zeruje pęd i
+                                             ustawia _rb.isKinematic = isHeld || !IsServer.
     - LateUpdate()                        -> przykleja pozycję i rotację do _targetPoint.
     Gdzie sięgać:
     - Etap itemu                          -> item.Stage
-    - Podniesienie z ziemi                -> item.Interact(playerNetObj)
+    - Podniesienie z ziemi / ze slotu     -> item.Interact(playerNetObj)
     - Przestawienie na slot stacji        -> item.PlaceInStationServer(station, index)
+    - Puszczenie na ziemię                -> item.DropServer()
 
 
-[6] Assets/Scripts/Player/PlayerMovement.cs (NetworkBehaviour)
+[7] Assets/Scripts/Player/PlayerMovement.cs (NetworkBehaviour)
     Zmienne:
-    - _speed, _turnSpeed, _interactRange  -> ruch, obrót i zasięg Raycasta.
+    - _speed, _turnSpeed                  -> ruch i obrót postaci.
+    Funkcje:
+    - OnNetworkSpawn()                    -> log startowy gracza.
+    - Update()                            -> (IsOwner) ruch WASD i obrót postaci.
+
+
+[8] Assets/Scripts/Player/PlayerInteractions.cs (NetworkBehaviour)
+    Zmienne:
+    - _interactRange, _interactRadius, _interactOrigin -> zasięg i punkt SphereCasta.
     - _handPoint / HandPoint              -> punkt "hands" przed graczem.
     - _heldItem / HeldItem                -> aktualnie trzymany GrabbableItem.
     - _collidersList                      -> triggery, w których stoi gracz.
     Funkcje:
-    - OnNetworkSpawn()                    -> log startowy gracza.
-    - Update()                            -> (IsOwner) ruch, obrót, klawisze R i E.
+    - Update()                            -> (IsOwner) obsługa klawiszy R i E.
     - OnTriggerEnter / OnTriggerExit      -> (IsOwner) aktualizuje _collidersList.
-    - TryInteractWithItem() [R]           -> z pełnymi rękami szuka FindClosestSlot()
-                                             i wkłada item; z pustymi puszcza Raycast.
-    - FindClosestSlot()                   -> zwraca najbliższy StationSlot z listy.
-    - TryInteractWithStation() [E]        -> zwraca najbliższą StationBase z listy i
-                                             woła Interact(NetworkObject).
-    - RequestInteractRpc(targetRef)       -> wysyła interakcję z ziemi na Serwer.
+    - TryInteractWithItem() [R]           -> pełne ręce + slot -> RequestPlaceInSlotRpc;
+                                             pełne ręce + brak slotu -> RequestDropItemRpc;
+                                             puste ręce + zajęty slot -> RequestTakeFromSlotRpc;
+                                             puste ręce -> SphereCast -> RequestInteractRpc.
+    - TryInteractWithStation() [E]        -> znajduje najbliższą StationBase i
+                                             woła RequestInteractRpc.
+    - TrySphereCastInteract(out hit)      -> gruby promień do przodu na podnoszenie z ziemi.
+    - FindClosestTrigger<T>()             -> zwraca najbliższy StationSlot albo StationBase z listy.
+    - RequestInteractRpc(targetRef)       -> (Serwer) odpala IInteractable.Interact.
+    - RequestDropItemRpc()                -> (Serwer) zrzuca item i czyści ręce.
+    - RequestPlaceInSlotRpc(ref, idx)     -> (Serwer) woła station.PlaceItemInSlot.
+    - RequestTakeFromSlotRpc(ref, idx)    -> (Serwer) woła station.TakeItemFromSlot.
     - SetHeldItemServer(GrabbableItem)    -> (Serwer) zapisuje lub czyści _heldItem.
     Gdzie sięgać:
-    - Co trzyma gracz                     -> player.HeldItem
+    - Co trzyma gracz                     -> player.HeldItem (PlayerInteractions)
     - Zmienić co trzyma gracz             -> player.SetHeldItemServer(item)
     - Pozycja łapek                       -> player.HandPoint
+
+
+[9] Assets/Scripts/Items/HeatableItem.cs (dziedziczy z GrabbableItem) [WIP]
+    Zmienne:
+    - _maxHeat, _coolDownAmount, _coolDownFrequency -> limit ciepła i tempo stygnięcia.
+    - _renderer (Renderer)                -> obiekt z materiałem do zmiany koloru.
+    - _coldColor, _hotColor (Color)       -> kolory dla 0 ciepła i _maxHeat.
+    - _coolTime (float)                   -> lokalny licznik Serwera do stygnięcia.
+    - _itemHeat (NetworkVariable<float>)  -> aktualne ciepło itemu (public: ItemHeat).
+    Funkcje:
+    - OnNetworkSpawn() / Despawn()        -> podpina/odpina OnHeatChanged + ustawia
+                                             kolor startowy.
+    - Update()                            -> (Serwer) jeśli item ma ciepło > 0 i NIE
+                                             siedzi w ciepłym piecu, co _coolDownFrequency
+                                             odejmuje _coolDownAmount.
+    - OnHeatChanged(oldVal, newVal)       -> u wszystkich zmienia kolor materiału
+                                             przez Color.Lerp(_coldColor, _hotColor, ...).
+    - IsInHotFurnance()                   -> sprawdza _currentHolder; zwraca true,
+                                             gdy item siedzi w Furnance z CurrentHeat > 0.
+    Gdzie sięgać:
+    - Ile ciepła ma item                  -> item.ItemHeat
+    - Uwaga: metoda HeatUp(...) do nagrzewania z pieca jest jeszcze do dopisania.
 
 
 --------------------------------------------------------------------------------
@@ -162,8 +267,46 @@ CZĘŚĆ 4: SZYBKA ŚCIĄGA "CHCĘ X -> GDZIE IŚĆ?"
 
 - Chcę sprawdzić, co gracz ma w rękach         -> player.HeldItem
 - Chcę sprawdzić, co leży w slocie stacji      -> _slots[index] w StationBase
-- Chcę zmienić działanie E na piecu            -> OnInteractServer w Furnance.cs
-- Chcę zmienić wkładanie do slotów stacji      -> PlaceItemInSlot w StationBase.cs
-- Chcę zmienić latanie itemu za ręką/slotem    -> RefreshTargetPoint + LateUpdate
+- Chcę podbić ciepło w piecu                   -> furnance.AddHeat(wartość)
+- Chcę zmienić logikę E na piecu / miechu      -> OnInteractServer w Furnance / Bellows
+- Chcę zmienić wkładanie/wyjmowanie ze slotów  -> PlaceItemInSlot / TakeItemFromSlot
+                                                  w StationBase.cs
+- Chcę zmienić latanie lub fizykę itemu        -> RefreshTargetPoint + LateUpdate
                                                   w GrabbableItem.cs
+- Chcę zmienić ciepło/kolor/stygnięcie itemu   -> HeatableItem.cs
+- Chcę wysłać RPC tylko do jednego gracza      -> [Rpc(SendTo.SpecifiedInParams)]
+                                                  + RpcParams + RpcTarget.Single(...)
+
+
+--------------------------------------------------------------------------------
+CZĘŚĆ 5: GDZIE SKOŃCZYLIŚMY I CO DO ZROBIENIA (TODO NA KOLEJNĄ SESJĘ)
+--------------------------------------------------------------------------------
+
+Zrobione dzisiaj:
+- Furnance ma już właściwość CurrentHeat (odczyt _heat.Value).
+- Powstał HeatableItem.cs (dziedziczy z GrabbableItem): trzyma _itemHeat, zmienia
+  kolor materiału w OnHeatChanged i stygnie w Update(), dopóki nie siedzi
+  w gorącym piecu (IsInHotFurnance()).
+
+Zostało do dokończenia (Punkt 3 - grzanie itemów):
+1. W HeatableItem.cs dopisać metodę:
+   public void HeatUp(float amount, float furnaceHeat)
+   - Tylko serwer (if (!IsServer) return;).
+   - Obliczyć sufit: float targetMax = Mathf.Min(furnaceHeat, _maxHeat);
+   - Jeśli _itemHeat.Value < targetMax, zwiększyć o amount (nie wyżej niż targetMax).
+
+2. W Furnance.cs w Update() dodać przekazywanie ciepła do itemów w _slots:
+   - Pola: _heatTransferAmount, _heatTransferFrequency, _transferTime.
+   - Gdy _heat.Value <= 0: wyzerować też _transferTime = 0f.
+   - Gdy piec jest ciepły: odmierzać _transferTime i co _heatTransferFrequency
+     przelecieć po _slots; jeśli slot ma obiekt z komponentem HeatableItem,
+     wywołać item.HeatUp(_heatTransferAmount, _heat.Value).
+
+3. W Unity + test na 2 oknach:
+   - Na testowych itemach podmienić GrabbableItem -> HeatableItem i podpiąć _renderer.
+   - Przetestować: zimny piec nie grzeje -> po napompowaniu miechem (E) itemy
+     czerwienieją u Host i Klienta -> po wyjęciu (R) lub wygaśnięciu pieca stygną.
+
+Następny etap po testach grzania:
+- Kowadło (Anvil) / sprawdzanie item.ItemHeat / zmiana etapu Raw -> Smelted.
 ================================================================================
