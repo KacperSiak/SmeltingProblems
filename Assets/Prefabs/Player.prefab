@@ -226,6 +226,7 @@ GameObject:
   - component: {fileID: 7687876876830053968}
   - component: {fileID: 3866895703592597097}
   - component: {fileID: 1785301526848173401}
+  - component: {fileID: 3059657009272640776}
   - component: {fileID: 460226417880562086}
   m_Layer: 6
   m_Name: Player
@@ -419,9 +420,24 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::PlayerMovement
   ShowTopMostFoldoutHeaderGroup: 1
   _speed: 6
-  _handPoint: {fileID: 1793318954472044739}
   _turnSpeed: 12
+--- !u!114 &3059657009272640776
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7567680785334601219}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4f1de6dd5f4f1694bbb24066c67d7a38, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::PlayerInteractions
+  ShowTopMostFoldoutHeaderGroup: 1
+  _handPoint: {fileID: 1793318954472044739}
   _interactRange: 2
+  _interactRadius: 0.45
+  _interactOrigin: {fileID: 0}
 --- !u!54 &460226417880562086
 Rigidbody:
   m_ObjectHideFlags: 0
